@@ -1,0 +1,1 @@
+Read and follow AGENTS.md as the single source of truth for autonomously installing, configuring, and verifying Opensky with Antigravity on Windows. Never modify Opensky's installed app.asar unless the user explicitly permits applying WINDOWS_PATCHES.md.
