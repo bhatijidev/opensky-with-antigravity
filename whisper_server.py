@@ -11,8 +11,18 @@ _model = None
 def get_model():
     global _model
     if _model is None:
-        _model = WhisperModel("base", device="cpu", compute_type="int8")
+        _model = WhisperModel(
+            "base",
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=max(4, os.cpu_count() or 4),
+        )
     return _model
+
+
+@app.on_event("startup")
+def preload_model():
+    get_model()
 
 
 @app.get("/health")
@@ -33,7 +43,13 @@ async def inference(
         tmp_path = tmp.name
     try:
         model = get_model()
-        kwargs = {}
+        kwargs = {
+            "beam_size": 1,
+            "best_of": 1,
+            "temperature": 0.0,
+            "without_timestamps": True,
+            "condition_on_previous_text": False,
+        }
         if language and language != "auto":
             kwargs["language"] = language
         if prompt:

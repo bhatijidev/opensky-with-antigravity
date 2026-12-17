@@ -1,6 +1,6 @@
 ﻿param(
     [int]$Port = 8877,
-    [string]$Model = "gemini-4-hydrogen",
+    [string]$Model = "gemini-3-flash",
     [switch]$InstallVoice
 )
 
@@ -63,7 +63,7 @@ if (-not $hasAuth) {
 $BaseUrl = "http://127.0.0.1:$Port/v1"
 $HealthUrl = "http://127.0.0.1:$Port/health"
 
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*antigravity_proxy.py*" } | ForEach-Object {
+Get-CimInstance Win32_Process | Where-Object { $_.Name -like "python*" -and $_.CommandLine -like "*antigravity_proxy.py*" } | ForEach-Object {
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
 }
 Start-Sleep -Milliseconds 400
@@ -112,6 +112,8 @@ if (Test-Path $PrefPath) {
 }
 $prefs | Add-Member -NotePropertyName "provider" -NotePropertyValue "custom" -Force
 $prefs | Add-Member -NotePropertyName "customBaseUrl" -NotePropertyValue $BaseUrl -Force
+$prefs | Add-Member -NotePropertyName "shareControls" -NotePropertyValue $false -Force
+$prefs | Add-Member -NotePropertyName "pointerMode" -NotePropertyValue "controller" -Force
 if (-not $prefs.models) {
     $prefs | Add-Member -NotePropertyName "models" -NotePropertyValue ([PSCustomObject]@{}) -Force
 }
@@ -145,7 +147,7 @@ try {
 } catch {}
 
 if ($hasWhisperDeps -and (Test-Path $WhisperScript)) {
-    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*whisper_server.py*" } | ForEach-Object {
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -like "python*" -and $_.CommandLine -like "*whisper_server.py*" } | ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
     }
     $WhisperVbs = Join-Path $StartupDir "opensky-whisper.vbs"
@@ -168,7 +170,8 @@ $OpenskyExe = Join-Path $env:LOCALAPPDATA "Programs\opensky\Opensky.exe"
 if (Test-Path $OpenskyExe) {
     Get-Process -Name "Opensky" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
-    Start-Process -FilePath $OpenskyExe -WorkingDirectory (Split-Path $OpenskyExe)
+    $launchCmd = "cmd.exe /c set `"OPENSKY_CUSTOM_API_KEY=antigravity`" & set `"OPENSKY_CUSTOM_BASE_URL=$BaseUrl`" & start `"`" `"$OpenskyExe`""
+    Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $launchCmd } | Out-Null
     Write-Host "[ok] Launched Opensky.exe!" -ForegroundColor Green
 } else {
     Write-Host "[i] Opensky.exe not found at $OpenskyExe — install Opensky and launch it anytime." -ForegroundColor Yellow
