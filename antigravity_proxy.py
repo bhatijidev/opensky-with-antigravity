@@ -765,6 +765,58 @@ def _build_passthrough_envelope(model: str, gemini_body: dict) -> dict:
     }
 
 
+def _content_to_gemini_parts(content) -> list:
+    """Convert OpenAI message content (str or block list) to Gemini parts.
+
+    Preserves text and converts base64 data URL image blocks (image_url /
+    input_image) into real Gemini ``inlineData`` parts so vision clients like
+    Opensky actually see screenshots.
+    """
+    if content is None:
+        return []
+    if isinstance(content, str):
+        return [{"text": content}] if content else []
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if not isinstance(block, dict):
+                s = str(block)
+                if s:
+                    parts.append({"text": s})
+                continue
+            btype = block.get("type", "text")
+            if btype in ("text", "input_text"):
+                t = block.get("text", "")
+                if t:
+                    parts.append({"text": t})
+            elif btype in ("image_url", "input_image"):
+                url = ""
+                iu = block.get("image_url")
+                if isinstance(iu, dict):
+                    url = iu.get("url", "")
+                elif isinstance(iu, str):
+                    url = iu
+                elif btype == "input_image" and isinstance(block.get("url"), str):
+                    url = block.get("url", "")
+                if url.startswith("data:") and ";base64," in url:
+                    header, b64_data = url.split(";base64,", 1)
+                    mime_type = header[5:].split(";", 1)[0].strip() or "image/png"
+                    if b64_data:
+                        parts.append({
+                            "inlineData": {
+                                "mimeType": mime_type,
+                                "data": b64_data,
+                            }
+                        })
+                elif url:
+                    parts.append({"text": f"[image: {url}]"})
+            else:
+                parts.append({"text": f"[{btype}: {json.dumps(block.get('text', ''))[:100]}]"})
+        return parts
+    s = str(content)
+    return [{"text": s}] if s else []
+
+
 def _build_gemini_request(body: dict, backend_model: str, thinking_level: str = None):
     """Transform an OpenAI chat completion body into a Gemini generateContent
     request envelope.
@@ -777,6 +829,7 @@ def _build_gemini_request(body: dict, backend_model: str, thinking_level: str = 
 
     system_texts = []
     contents = []
+    tool_call_names = {}  # Map tool_call_id (and raw fc_id) -> real function name
 
     # Collect system instruction pieces and convert messages.
     for msg in messages:
@@ -800,8 +853,6 @@ def _build_gemini_request(body: dict, backend_model: str, thinking_level: str = 
                     response_obj = parsed if isinstance(parsed, dict) else {"result": parsed}
                 except (json.JSONDecodeError, TypeError):
                     response_obj = {"result": content_text}
-            # Derive a function name from tool_call_id if the tool name isn't given.
-            fn_name = msg.get("name") or tool_call_id or "tool_result"
             # Decode the fc_id from the encoded tool_call_id (format: call_<fc_id>|<sig>).
             fc_response_id = ""
             if tool_call_id.startswith("call_"):
@@ -810,6 +861,14 @@ def _build_gemini_request(body: dict, backend_model: str, thinking_level: str = 
                     fc_response_id = raw.split("|", 1)[0]
                 else:
                     fc_response_id = raw
+            # Look up the real function name from prior assistant tool_calls when msg.name is omitted.
+            fn_name = (
+                msg.get("name")
+                or tool_call_names.get(tool_call_id)
+                or (tool_call_names.get(fc_response_id) if fc_response_id else None)
+                or tool_call_id
+                or "tool_result"
+            )
             func_resp = {
                 "name": fn_name,
                 "response": response_obj,
@@ -857,6 +916,9 @@ def _build_gemini_request(body: dict, backend_model: str, thinking_level: str = 
                     fc_obj = {"name": fn_name, "args": args}
                     if fc_id:
                         fc_obj["id"] = fc_id
+                        tool_call_names[fc_id] = fn_name
+                    if tc_id:
+                        tool_call_names[tc_id] = fn_name
                     part_obj = {"functionCall": fc_obj}
                     # thoughtSignature goes as a sibling key on the part, not inside functionCall.
                     # If missing, use the sentinel to skip validation (officially supported by Google).
@@ -877,10 +939,7 @@ def _build_gemini_request(body: dict, backend_model: str, thinking_level: str = 
             continue
 
         # Default: user role.
-        text = _content_to_text(msg.get("content"))
-        parts = []
-        if text:
-            parts.append({"text": text})
+        parts = _content_to_gemini_parts(msg.get("content"))
         # Some clients send tool_calls on user messages; handle gracefully.
         for tc in (msg.get("tool_calls") or []):
             if not isinstance(tc, dict):
